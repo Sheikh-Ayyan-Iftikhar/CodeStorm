@@ -216,26 +216,32 @@ export function EmergencySosPage() {
         );
         setLocating(false);
       },
-      { enableHighAccuracy: true, timeout: 8000 },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
     );
   };
 
-  const clearLocation = () => {
+  const resetLocationState = (statusMessage = '') => {
     gpsReqIdRef.current += 1;
     setLocating(false);
     setLocationText('');
     setLatInput('');
     setLngInput('');
     setLocationSource('unavailable');
-    setLocStatus('Location cleared. No coordinates will be sent.');
+    setLocStatus(statusMessage);
+  };
+
+  const clearLocation = () => {
+    resetLocationState('Location cleared. No coordinates will be sent.');
   };
 
   const openConfirmDialog = () => {
     setError('');
     setConfirmOpen(true);
-    if (locationSource === 'unavailable' && !locationText.trim() && !latInput.trim() && !lngInput.trim()) {
-      requestGps();
+    if (locationSource === 'manual') {
+      return;
     }
+    setLocationText('');
+    requestGps();
   };
 
   const parsedCoords = parseOptionalCoords(latInput, lngInput);
@@ -324,6 +330,7 @@ export function EmergencySosPage() {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setSubmitting(false);
       setNote('');
+      resetLocationState();
       setConfirmOpen(false);
       setSosSendState({
         status: 'pending_offline',
@@ -374,6 +381,7 @@ export function EmergencySosPage() {
           message: 'Sent — confirmed by server.',
         });
         setNote('');
+        resetLocationState();
         setConfirmOpen(false);
       } else {
         setSosSendState({
@@ -383,6 +391,7 @@ export function EmergencySosPage() {
             'Still waiting for server confirmation (your connection may be offline or slow). This alert is pending and has NOT been confirmed as sent yet. Call emergency services directly if you need help now.',
         });
         setNote('');
+        resetLocationState();
         setConfirmOpen(false);
 
         commitAndConfirm

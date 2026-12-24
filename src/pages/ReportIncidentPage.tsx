@@ -89,7 +89,10 @@ export function ReportIncidentPage() {
 
   const handleUseGps = () => {
     const reqId = ++gpsReqIdRef.current;
-    // Clear any prior pin so stale coordinates are never attached.
+    // Clear any prior pin (and auto-filled GPS text) so stale coordinates are never attached.
+    if (locationSource === 'gps') {
+      setLocationText('');
+    }
     setLatInput('');
     setLngInput('');
     setLocationSource('unavailable');
@@ -110,9 +113,9 @@ export function ReportIncidentPage() {
         setLatInput(String(nextLat));
         setLngInput(String(nextLng));
         setLocationSource('gps');
-        if (!locationText.trim()) {
-          setLocationText(`Near (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)})`);
-        }
+        setLocationText((prev) =>
+          prev.trim() ? prev : `Near (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)})`,
+        );
         setLocMsg(`GPS pin attached (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)}).`);
         setLocating(false);
       },
@@ -126,8 +129,18 @@ export function ReportIncidentPage() {
         );
         setLocating(false);
       },
-      { timeout: 8000 },
+      { timeout: 8000, maximumAge: 0 },
     );
+  };
+
+  const resetLocationState = () => {
+    gpsReqIdRef.current += 1;
+    setLocating(false);
+    setLocationText('');
+    setLatInput('');
+    setLngInput('');
+    setLocationSource('unavailable');
+    setLocMsg('Optional: click the map or use GPS to attach a pin. No default coordinates are sent.');
   };
 
   const handleClearPin = () => {
@@ -191,6 +204,7 @@ export function ReportIncidentPage() {
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setSubmitting(false);
+      resetLocationState();
       setPendingMsg(
         'You appear to be offline. This report has NOT been confirmed by the server yet and is queued locally.',
       );
@@ -219,8 +233,10 @@ export function ReportIncidentPage() {
       if (!mountedRef.current) return;
 
       if (outcome === 'confirmed') {
+        resetLocationState();
         navigate('/map');
       } else {
+        resetLocationState();
         setPendingMsg(
           'Still waiting for server confirmation (connection may be offline or slow). Your report is pending and has NOT been confirmed yet.',
         );
