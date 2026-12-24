@@ -67,6 +67,11 @@ export function SafetyMapPage() {
     });
   }, [reports, selectedCategory, selectedStatus]);
 
+  const withoutPinCount = useMemo(
+    () => filtered.filter((r) => r.lat == null || r.lng == null).length,
+    [filtered],
+  );
+
   const indicators = useMemo(() => {
     const openCount = reports.filter((r) => r.status === 'New' || r.status === 'Under Review').length;
     const highCount = reports.filter((r) => r.severity === 'high').length;
@@ -243,6 +248,13 @@ export function SafetyMapPage() {
             <span>
               Showing <strong className="tabular-nums text-slate-800">{filtered.length}</strong>{' '}
               {filtered.length === 1 ? 'report' : 'reports'}
+              {withoutPinCount > 0 ? (
+                <>
+                  {' '}
+                  · <strong className="tabular-nums text-slate-800">{withoutPinCount}</strong>{' '}
+                  without map pin (view in List)
+                </>
+              ) : null}
             </span>
           </div>
         </div>
@@ -271,6 +283,7 @@ export function SafetyMapPage() {
                     <p className="text-xs text-slate-500 mt-0.5">
                       {rep.category} · {rep.area} · {rep.locationText} ·{' '}
                       <span className="tabular-nums">{formatTimestamp(rep.createdAt)}</span>
+                      {rep.lat == null || rep.lng == null ? ' · Coordinates unavailable' : ''}
                     </p>
                     <p className="text-sm text-slate-700 mt-2 max-w-2xl">{rep.description}</p>
                     {rep.officialNote ? (

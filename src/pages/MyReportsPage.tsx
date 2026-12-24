@@ -119,7 +119,9 @@ export function MyReportsPage() {
               <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
                 <SeverityText severity={rep.severity} />
                 <span className="font-mono tabular-nums">
-                  {rep.lat.toFixed(4)}, {rep.lng.toFixed(4)}
+                  {rep.lat != null && rep.lng != null
+                    ? `${rep.lat.toFixed(4)}, ${rep.lng.toFixed(4)}`
+                    : 'Coordinates unavailable'}
                 </span>
               </div>
 

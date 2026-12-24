@@ -96,15 +96,17 @@ export interface GuardianLink {
   updatedAt?: Timestamp;
 }
 
+export type LocationSource = 'gps' | 'manual' | 'unavailable';
+
 export interface EmergencyEvent {
   id: string;
   citizenId: string;
   citizenName: string;
   guardianIds: string[];
   status: SosStatus;
-  lat: number;
-  lng: number;
-  locationSource: 'gps' | 'manual';
+  lat: number | null;
+  lng: number | null;
+  locationSource: LocationSource;
   locationText: string;
   note: string;
   acknowledgedById?: string;
@@ -125,8 +127,9 @@ export interface IncidentReport {
   description: string;
   area: string;
   locationText: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
+  locationSource?: LocationSource;
   severity: IncidentSeverity;
   status: IncidentStatus;
   officialNote: string;

@@ -141,6 +141,7 @@ export function SafetyMapView({
     }
 
     for (const rep of reports) {
+      if (rep.lat == null || rep.lng == null) continue;
       const color = markerColor(rep.severity);
       L.marker([rep.lat, rep.lng], {
         icon: createPinIcon(color),

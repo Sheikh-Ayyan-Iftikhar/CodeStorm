@@ -55,6 +55,10 @@ service cloud.firestore {
              (lng is int || lng is float) && lng >= -180 && lng <= 180;
     }
 
+    function isValidNullableLatLng(lat, lng) {
+      return (lat == null && lng == null) || isValidLatLng(lat, lng);
+    }
+
     // ---------- Validation Blueprints ----------
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'inviteCode', 'createdAt', 'updatedAt']) &&
@@ -107,8 +111,10 @@ service cloud.firestore {
              data.guardianIds.size() <= 10 &&
              (data.guardianIds.size() == 0 || data.guardianIds[0] is string) &&
              data.status in ['active', 'acknowledged', 'resolved', 'cancelled'] &&
-             isValidLatLng(data.lat, data.lng) &&
-             data.locationSource in ['gps', 'manual'] &&
+             isValidNullableLatLng(data.lat, data.lng) &&
+             data.locationSource in ['gps', 'manual', 'unavailable'] &&
+             (data.locationSource != 'gps' || isValidLatLng(data.lat, data.lng)) &&
+             (data.locationSource != 'unavailable' || (data.lat == null && data.lng == null)) &&
              isNonEmptyString(data.locationText, 1, 240) &&
              data.note is string && data.note.size() <= 400 &&
              isOptionalString(data, 'acknowledgedById', 128) &&
@@ -122,7 +128,7 @@ service cloud.firestore {
 
     function isValidIncidentReport(data) {
       return data.keys().hasAll(['reporterId', 'reporterName', 'category', 'title', 'description', 'area', 'locationText', 'lat', 'lng', 'severity', 'status', 'officialNote', 'isDemoData', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['reporterId', 'reporterName', 'category', 'title', 'description', 'area', 'locationText', 'lat', 'lng', 'severity', 'status', 'officialNote', 'reviewedById', 'reviewedByName', 'isDemoData', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['reporterId', 'reporterName', 'category', 'title', 'description', 'area', 'locationText', 'lat', 'lng', 'locationSource', 'severity', 'status', 'officialNote', 'reviewedById', 'reviewedByName', 'isDemoData', 'createdAt', 'updatedAt']) &&
              isValidId(data.reporterId) &&
              isNonEmptyString(data.reporterName, 1, 80) &&
              data.category in [
@@ -138,7 +144,12 @@ service cloud.firestore {
              isNonEmptyString(data.description, 5, 1000) &&
              isNonEmptyString(data.area, 2, 100) &&
              isNonEmptyString(data.locationText, 2, 200) &&
-             isValidLatLng(data.lat, data.lng) &&
+             isValidNullableLatLng(data.lat, data.lng) &&
+             (!('locationSource' in data) || (
+               data.locationSource in ['gps', 'manual', 'unavailable'] &&
+               (data.locationSource != 'gps' || isValidLatLng(data.lat, data.lng)) &&
+               (data.locationSource != 'unavailable' || (data.lat == null && data.lng == null))
+             )) &&
              data.severity in ['low', 'medium', 'high'] &&
              data.status in ['New', 'Under Review', 'Resolved', 'Disputed'] &&
              data.officialNote is string && data.officialNote.size() <= 500 &&
@@ -403,7 +414,7 @@ service cloud.firestore {
             existing().status == 'New' &&
             incoming().status == 'New' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'description', 'area', 'locationText', 'lat', 'lng', 'severity', 'category', 'updatedAt'
+              'title', 'description', 'area', 'locationText', 'lat', 'lng', 'locationSource', 'severity', 'category', 'updatedAt'
             ])
           )
         );

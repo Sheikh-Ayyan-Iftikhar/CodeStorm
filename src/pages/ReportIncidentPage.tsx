@@ -1,11 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import { addDoc, collection, serverTimestamp, waitForPendingWrites } from 'firebase/firestore';
 import { AlertCircle, MapPin, Navigation } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { SafetyMapView } from '../components/SafetyMapView';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType, safeClamp } from '../lib/firebase';
+import { db, safeClamp } from '../lib/firebase';
 import {
   COMMUNITY_DISCLAIMER,
   DEFAULT_MAP_CENTER,
@@ -13,7 +13,42 @@ import {
   INCIDENT_CATEGORIES,
   type IncidentCategory,
   type IncidentSeverity,
+  type LocationSource,
 } from '../types/mehfooz';
+
+const SERVER_CONFIRM_TIMEOUT_MS = 10000;
+
+function parseOptionalCoords(
+  latStr: string,
+  lngStr: string,
+): { valid: true; lat: number | null; lng: number | null } | { valid: false; error: string } {
+  const lt = latStr.trim();
+  const lg = lngStr.trim();
+  if (!lt && !lg) return { valid: true, lat: null, lng: null };
+  if (!lt || !lg) {
+    return { valid: false, error: 'Enter both latitude and longitude, or leave both blank.' };
+  }
+  const latNum = Number(lt);
+  const lngNum = Number(lg);
+  if (
+    !Number.isFinite(latNum) ||
+    !Number.isFinite(lngNum) ||
+    latNum < -90 ||
+    latNum > 90 ||
+    lngNum < -180 ||
+    lngNum > 180
+  ) {
+    return {
+      valid: false,
+      error: 'Latitude must be between -90 and 90, and longitude between -180 and 180.',
+    };
+  }
+  return {
+    valid: true,
+    lat: Number(latNum.toFixed(6)),
+    lng: Number(lngNum.toFixed(6)),
+  };
+}
 
 export function ReportIncidentPage() {
   const { user, profile } = useAuth();
@@ -25,38 +60,90 @@ export function ReportIncidentPage() {
   const [area, setArea] = useState(profile?.area || '');
   const [locationText, setLocationText] = useState('');
   const [severity, setSeverity] = useState<IncidentSeverity>('high');
-  const [lat, setLat] = useState<number>(DEFAULT_MAP_CENTER[0]);
-  const [lng, setLng] = useState<number>(DEFAULT_MAP_CENTER[1]);
-  const [locMsg, setLocMsg] = useState('Click anywhere on the map to move the incident pin.');
+  const [latInput, setLatInput] = useState('');
+  const [lngInput, setLngInput] = useState('');
+  const [locationSource, setLocationSource] = useState<LocationSource>('unavailable');
+  const [locating, setLocating] = useState(false);
+  const [locMsg, setLocMsg] = useState(
+    'Optional: click the map or use GPS to attach a pin. No default coordinates are sent.',
+  );
   const [submitting, setSubmitting] = useState(false);
+  const [pendingMsg, setPendingMsg] = useState('');
   const [error, setError] = useState('');
 
+  const gpsReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const parsedCoords = parseOptionalCoords(latInput, lngInput);
+  const activePin: [number, number] | null =
+    parsedCoords.valid && parsedCoords.lat !== null && parsedCoords.lng !== null
+      ? [parsedCoords.lat, parsedCoords.lng]
+      : null;
+
   const handleUseGps = () => {
+    const reqId = ++gpsReqIdRef.current;
+    // Clear any prior pin so stale coordinates are never attached.
+    setLatInput('');
+    setLngInput('');
+    setLocationSource('unavailable');
+
     if (!navigator.geolocation) {
-      setLocMsg('Geolocation is unavailable. Click on the map or enter coordinates manually.');
+      setLocating(false);
+      setLocMsg('Geolocation is unavailable. Click on the map or submit without coordinates.');
       return;
     }
+
+    setLocating(true);
     setLocMsg('Requesting your current location…');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (!mountedRef.current || gpsReqIdRef.current !== reqId) return;
         const nextLat = Number(pos.coords.latitude.toFixed(6));
         const nextLng = Number(pos.coords.longitude.toFixed(6));
-        setLat(nextLat);
-        setLng(nextLng);
-        if (!locationText) setLocationText(`Near (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)})`);
-        setLocMsg('GPS pin placed on the map.');
+        setLatInput(String(nextLat));
+        setLngInput(String(nextLng));
+        setLocationSource('gps');
+        if (!locationText.trim()) {
+          setLocationText(`Near (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)})`);
+        }
+        setLocMsg(`GPS pin attached (${nextLat.toFixed(4)}, ${nextLng.toFixed(4)}).`);
+        setLocating(false);
       },
       () => {
-        setLocMsg('Permission denied. Click on the map to set the pin manually.');
+        if (!mountedRef.current || gpsReqIdRef.current !== reqId) return;
+        setLatInput('');
+        setLngInput('');
+        setLocationSource('unavailable');
+        setLocMsg(
+          'Permission denied or location unavailable. Click the map to place a pin or submit without coordinates.',
+        );
+        setLocating(false);
       },
       { timeout: 8000 },
     );
   };
 
+  const handleClearPin = () => {
+    gpsReqIdRef.current += 1;
+    setLocating(false);
+    setLatInput('');
+    setLngInput('');
+    setLocationSource(locationText.trim() ? 'manual' : 'unavailable');
+    setLocMsg('Pin cleared. Report will be submitted without coordinates.');
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!user || !profile) return;
+    if (!user || !profile || locating) return;
     setError('');
+    setPendingMsg('');
 
     if (title.trim().length < 3 || description.trim().length < 5) {
       setError('Please enter a descriptive title and at least a short description.');
@@ -67,33 +154,103 @@ export function ReportIncidentPage() {
       return;
     }
 
+    const coords = parseOptionalCoords(latInput, lngInput);
+    if (!coords.valid) {
+      setError(coords.error);
+      return;
+    }
+
+    const hasCoords = coords.lat !== null && coords.lng !== null;
+    const finalSource: LocationSource =
+      locationSource === 'gps' && hasCoords
+        ? 'gps'
+        : hasCoords
+          ? 'manual'
+          : 'unavailable';
+
     setSubmitting(true);
-    try {
-      await addDoc(collection(db, 'incident_reports'), {
-        reporterId: user.uid,
-        reporterName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
-        category,
-        title: safeClamp(title, FIELD_LIMITS.titleMax),
-        description: safeClamp(description, FIELD_LIMITS.descriptionMax),
-        area: safeClamp(area, FIELD_LIMITS.areaMax),
-        locationText: safeClamp(locationText, FIELD_LIMITS.locationTextMax),
-        lat: Number.isFinite(lat) ? Math.max(-90, Math.min(90, lat)) : DEFAULT_MAP_CENTER[0],
-        lng: Number.isFinite(lng) ? Math.max(-180, Math.min(180, lng)) : DEFAULT_MAP_CENTER[1],
-        severity,
-        status: 'New',
-        officialNote: '',
-        isDemoData: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      navigate('/map');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit report.');
-      handleFirestoreError(err, OperationType.CREATE, 'incident_reports');
-    } finally {
+
+    const writeAndConfirm = addDoc(collection(db, 'incident_reports'), {
+      reporterId: user.uid,
+      reporterName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+      category,
+      title: safeClamp(title, FIELD_LIMITS.titleMax),
+      description: safeClamp(description, FIELD_LIMITS.descriptionMax),
+      area: safeClamp(area, FIELD_LIMITS.areaMax),
+      locationText: safeClamp(locationText, FIELD_LIMITS.locationTextMax),
+      lat: coords.lat,
+      lng: coords.lng,
+      locationSource: finalSource,
+      severity,
+      status: 'New',
+      officialNote: '',
+      isDemoData: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).then(() => waitForPendingWrites(db));
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setSubmitting(false);
+      setPendingMsg(
+        'You appear to be offline. This report has NOT been confirmed by the server yet and is queued locally.',
+      );
+      writeAndConfirm
+        .then(() => {
+          if (!mountedRef.current) return;
+          navigate('/map');
+        })
+        .catch((err) => {
+          if (!mountedRef.current) return;
+          setPendingMsg('');
+          setError(err instanceof Error ? err.message : 'Unable to submit report.');
+        });
+      return;
+    }
+
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race<'confirmed' | 'timeout'>([
+        writeAndConfirm.then(() => 'confirmed' as const),
+        new Promise<'timeout'>((resolve) => {
+          timeoutId = setTimeout(() => resolve('timeout'), SERVER_CONFIRM_TIMEOUT_MS);
+        }),
+      ]);
+      if (timeoutId) clearTimeout(timeoutId);
+      if (!mountedRef.current) return;
+
+      if (outcome === 'confirmed') {
+        navigate('/map');
+      } else {
+        setPendingMsg(
+          'Still waiting for server confirmation (connection may be offline or slow). Your report is pending and has NOT been confirmed yet.',
+        );
+        writeAndConfirm
+          .then(() => {
+            if (!mountedRef.current) return;
+            navigate('/map');
+          })
+          .catch((err) => {
+            if (!mountedRef.current) return;
+            setPendingMsg('');
+            setError(err instanceof Error ? err.message : 'Unable to submit report.');
+          });
+      }
+    } catch (err) {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (!mountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Unable to submit report.');
+    } finally {
+      if (mountedRef.current) setSubmitting(false);
     }
   };
+
+  const submitLocationSummary = locating
+    ? 'Waiting for GPS…'
+    : !parsedCoords.valid
+      ? parsedCoords.error
+      : activePin
+        ? `${locationSource === 'gps' ? 'GPS' : 'Manual'} coordinates attached: ${activePin[0].toFixed(4)}, ${activePin[1].toFixed(4)}`
+        : 'No coordinates attached (will be saved as unavailable)';
 
   return (
     <AppShell title="Report Incident" breadcrumb="Mehfooz / Report Incident">
@@ -106,9 +263,16 @@ export function ReportIncidentPage() {
           <h2 className="text-base font-bold text-[#0F203D]">Incident Details</h2>
 
           {error ? (
-            <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-[#9B1C1C]">
+            <div role="alert" className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-[#9B1C1C]">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
+            </div>
+          ) : null}
+
+          {pendingMsg ? (
+            <div role="status" className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#B45309]" />
+              <span>{pendingMsg}</span>
             </div>
           ) : null}
 
@@ -208,48 +372,87 @@ export function ReportIncidentPage() {
                 required
                 maxLength={200}
                 value={locationText}
-                onChange={(e) => setLocationText(e.target.value)}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setLocationText(nextVal);
+                  // Never leave stale GPS coordinates attached when the user manually edits location text.
+                  if (locationSource === 'gps') {
+                    gpsReqIdRef.current += 1;
+                    setLocating(false);
+                    setLatInput('');
+                    setLngInput('');
+                    setLocationSource(nextVal.trim() ? 'manual' : 'unavailable');
+                    setLocMsg(
+                      'GPS pin cleared because you edited the location text. Place a manual pin if needed.',
+                    );
+                  } else if (!activePin) {
+                    setLocationSource(nextVal.trim() ? 'manual' : 'unavailable');
+                  }
+                }}
                 placeholder="e.g. Near pedestrian bridge"
                 className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
               />
             </div>
           </div>
 
-          <div className="pt-2">
+          <p className="text-xs text-slate-500">
+            <span className="font-semibold text-slate-700">Pin status:</span> {submitLocationSummary}
+          </p>
+
+          <div className="pt-1">
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || locating}
               className="w-full sm:w-auto px-6 py-3 bg-[#0F203D] hover:bg-[#17305A] disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors"
             >
-              {submitting ? 'Submitting Report…' : 'Submit Incident Report'}
+              {locating
+                ? 'Waiting for GPS…'
+                : submitting
+                  ? 'Submitting Report…'
+                  : 'Submit Incident Report'}
             </button>
           </div>
         </div>
 
         {/* Map Location Picker */}
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[#0F203D] flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-[#C81E1E]" />
-              Pin Location on Map
+              Pin Location on Map (Optional)
             </h2>
-            <button
-              type="button"
-              onClick={handleUseGps}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 hover:bg-slate-50 rounded-lg text-xs font-semibold text-[#0F203D]"
-            >
-              <Navigation className="w-3.5 h-3.5" />
-              Use GPS
-            </button>
+            <div className="flex items-center gap-2">
+              {latInput || lngInput ? (
+                <button
+                  type="button"
+                  onClick={handleClearPin}
+                  className="px-3 py-1.5 border border-slate-200 hover:bg-slate-50 rounded-lg text-xs font-semibold text-slate-600"
+                >
+                  Clear pin
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={locating}
+                onClick={handleUseGps}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg text-xs font-semibold text-[#0F203D]"
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                {locating ? 'Locating…' : 'Use GPS'}
+              </button>
+            </div>
           </div>
 
           <SafetyMapView
-            center={[lat, lng]}
-            pickerCoords={[lat, lng]}
+            center={activePin ?? DEFAULT_MAP_CENTER}
+            pickerCoords={activePin}
             onPickLocation={(newLat, newLng) => {
-              setLat(newLat);
-              setLng(newLng);
-              setLocMsg(`Pin set to ${newLat.toFixed(4)}, ${newLng.toFixed(4)}.`);
+              gpsReqIdRef.current += 1;
+              setLocating(false);
+              setLatInput(String(newLat));
+              setLngInput(String(newLng));
+              setLocationSource('manual');
+              setLocMsg(`Manual pin set to ${newLat.toFixed(4)}, ${newLng.toFixed(4)}.`);
             }}
             heightClassName="h-[340px]"
           />
@@ -258,22 +461,36 @@ export function ReportIncidentPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-500 mb-1">Latitude</label>
+              <label className="block text-xs text-slate-500 mb-1">Latitude (optional)</label>
               <input
                 type="number"
                 step="0.0001"
-                value={lat}
-                onChange={(e) => setLat(Number(e.target.value))}
+                value={latInput}
+                placeholder="Unavailable"
+                onChange={(e) => {
+                  gpsReqIdRef.current += 1;
+                  setLocating(false);
+                  setLatInput(e.target.value);
+                  const hasAny = e.target.value.trim() || lngInput.trim();
+                  setLocationSource(hasAny ? 'manual' : 'unavailable');
+                }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono tabular-nums"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-500 mb-1">Longitude</label>
+              <label className="block text-xs text-slate-500 mb-1">Longitude (optional)</label>
               <input
                 type="number"
                 step="0.0001"
-                value={lng}
-                onChange={(e) => setLng(Number(e.target.value))}
+                value={lngInput}
+                placeholder="Unavailable"
+                onChange={(e) => {
+                  gpsReqIdRef.current += 1;
+                  setLocating(false);
+                  setLngInput(e.target.value);
+                  const hasAny = latInput.trim() || e.target.value.trim();
+                  setLocationSource(hasAny ? 'manual' : 'unavailable');
+                }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono tabular-nums"
               />
             </div>

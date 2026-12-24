@@ -14,6 +14,10 @@ import {
   type HelplineEntry,
 } from '../types/mehfooz';
 
+function isPlaceholderDemoPhone(phone: string): boolean {
+  return /^0000[-\s]/.test(phone.trim());
+}
+
 export function HelplinesPage() {
   const { user, isAdmin } = useAuth();
   const [search, setSearch] = useState('');
@@ -227,13 +231,19 @@ export function HelplinesPage() {
                   {item.coverage} · {item.hours}
                 </p>
               </div>
-              <a
-                href={`tel:${item.phone.replace(/[^+\d]/g, '')}`}
-                className="mt-4 inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-[#0F203D] hover:bg-[#17305A] text-white text-sm font-semibold rounded-lg transition-colors tabular-nums"
-              >
-                <Phone className="w-4 h-4 shrink-0" />
-                Call {item.phone}
-              </a>
+              {isPlaceholderDemoPhone(item.phone) ? (
+                <div className="mt-4 inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-slate-100 border border-slate-200 text-slate-600 text-xs font-medium rounded-lg tabular-nums">
+                  Demo number: {item.phone} (not dialable)
+                </div>
+              ) : (
+                <a
+                  href={`tel:${item.phone.replace(/[^+\d]/g, '')}`}
+                  className="mt-4 inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-[#0F203D] hover:bg-[#17305A] text-white text-sm font-semibold rounded-lg transition-colors tabular-nums"
+                >
+                  <Phone className="w-4 h-4 shrink-0" />
+                  Call {item.phone}
+                </a>
+              )}
             </article>
           ))}
         </div>
@@ -258,13 +268,19 @@ export function HelplinesPage() {
                     {svc.type} · {svc.address}
                   </p>
                 </div>
-                <a
-                  href={`tel:${svc.phone.replace(/[^+\d]/g, '')}`}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F203D] hover:underline whitespace-nowrap shrink-0 tabular-nums"
-                >
-                  <Phone className="w-3.5 h-3.5" />
-                  {svc.phone}
-                </a>
+                {isPlaceholderDemoPhone(svc.phone) ? (
+                  <span className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
+                    Demo: {svc.phone}
+                  </span>
+                ) : (
+                  <a
+                    href={`tel:${svc.phone.replace(/[^+\d]/g, '')}`}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F203D] hover:underline whitespace-nowrap shrink-0 tabular-nums"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    {svc.phone}
+                  </a>
+                )}
               </div>
             ))}
           </div>

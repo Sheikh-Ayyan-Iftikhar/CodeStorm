@@ -206,9 +206,15 @@ export function GuardianDashboardPage() {
                   <p className="text-base font-bold text-slate-900">{ev.citizenName}</p>
                   <p className="text-xs text-slate-700 mt-1 flex items-center gap-1.5">
                     <MapPin className="w-3.5 h-3.5 text-[#C81E1E] shrink-0" />
-                    {ev.locationText} ·{' '}
-                    <span className="font-mono tabular-nums">
-                      {ev.lat.toFixed(4)}, {ev.lng.toFixed(4)}
+                    <span>
+                      {ev.locationText} ·{' '}
+                      {ev.lat !== null && ev.lng !== null ? (
+                        <span className="font-mono tabular-nums">
+                          {ev.lat.toFixed(4)}, {ev.lng.toFixed(4)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">Coordinates unavailable</span>
+                      )}
                     </span>
                   </p>
                   {ev.note ? <p className="text-xs text-slate-600 mt-1">Note: {ev.note}</p> : null}
@@ -325,7 +331,11 @@ export function GuardianDashboardPage() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    {ev.locationText} ({ev.lat.toFixed(4)}, {ev.lng.toFixed(4)})
+                    {ev.locationText} (
+                    {ev.lat !== null && ev.lng !== null
+                      ? `${ev.lat.toFixed(4)}, ${ev.lng.toFixed(4)}`
+                      : 'Coordinates unavailable'}
+                    )
                   </p>
                   {ev.note ? <p className="text-xs text-slate-600 mt-1">Note: {ev.note}</p> : null}
                   {ev.status === 'active' ? (
