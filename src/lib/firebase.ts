@@ -128,3 +128,16 @@ export function formatTimestamp(ts?: { toDate?: () => Date } | null): string {
     return 'Just now';
   }
 }
+
+export function formatTimestampWithSeconds(ts?: { toDate?: () => Date } | null): string {
+  if (!ts || typeof ts.toDate !== 'function') return 'Just now';
+  try {
+    return ts.toDate().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return 'Just now';
+  }
+}

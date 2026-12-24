@@ -93,6 +93,7 @@ export interface InviteCodeEntry {
 }
 
 export const MAX_SOS_GUARDIANS = 5;
+export const SOS_ESCALATION_SECONDS = 60;
 
 export interface GuardianLink {
   id: string;
@@ -119,6 +120,14 @@ export interface EmergencyEvent {
   locationSource: LocationSource;
   locationText: string;
   note: string;
+  deliveredAt?: Timestamp;
+  deliveredById?: string;
+  deliveredByName?: string;
+  seenAt?: Timestamp;
+  seenById?: string;
+  seenByName?: string;
+  escalated?: boolean;
+  escalatedAt?: Timestamp;
   acknowledgedById?: string;
   acknowledgedByName?: string;
   acknowledgedAt?: Timestamp;

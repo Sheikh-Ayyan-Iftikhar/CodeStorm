@@ -14,7 +14,10 @@ import {
 } from 'firebase/firestore';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Clock,
+  Eye,
   MapPin,
   Navigation,
   Phone,
@@ -25,9 +28,11 @@ import {
 import { AppShell } from '../components/AppShell';
 import { SosStatusText } from '../components/StatusLabels';
 import { useAuth } from '../context/AuthContext';
+import { useSosEscalation } from '../hooks/useSosEscalation';
 import {
   db,
   formatTimestamp,
+  formatTimestampWithSeconds,
   handleFirestoreError,
   OperationType,
   safeClamp,
@@ -36,6 +41,7 @@ import {
   FIELD_LIMITS,
   MAX_SOS_GUARDIANS,
   SOS_DEMO_NOTICE,
+  SOS_ESCALATION_SECONDS,
   type EmergencyEvent,
   type GuardianLink,
   type LocationSource,
@@ -102,6 +108,118 @@ function EmergencyCallLinks({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function SosDeliveryTimeline({
+  ev,
+  isPendingWrite,
+  isEscalated,
+  remainingSec,
+}: {
+  ev: EmergencyEvent;
+  isPendingWrite: boolean;
+  isEscalated: boolean;
+  remainingSec: number | null;
+}) {
+  const sentDone = !isPendingWrite && Boolean(ev.createdAt);
+  const deliveredDone = Boolean(ev.deliveredAt);
+  const seenDone = Boolean(ev.seenAt);
+  const ackDone = ev.status === 'acknowledged' || Boolean(ev.acknowledgedAt);
+
+  const steps = [
+    {
+      key: 'sent',
+      label: 'Sent',
+      done: sentDone,
+      pending: isPendingWrite,
+      detail: sentDone
+        ? `Server confirmed · ${formatTimestampWithSeconds(ev.createdAt)}`
+        : 'Waiting for server confirmation',
+    },
+    {
+      key: 'delivered',
+      label: 'Delivered',
+      done: deliveredDone,
+      pending: false,
+      detail: deliveredDone
+        ? `${ev.deliveredByName || 'Guardian'} app received · ${formatTimestampWithSeconds(ev.deliveredAt)}`
+        : ev.guardianIds.length === 0
+          ? 'No active guardians linked'
+          : 'Waiting for guardian app to receive',
+    },
+    {
+      key: 'seen',
+      label: 'Seen',
+      done: seenDone,
+      pending: false,
+      detail: seenDone
+        ? `Opened by ${ev.seenByName || 'Guardian'} · ${formatTimestampWithSeconds(ev.seenAt)}`
+        : 'Waiting for guardian to open alert',
+    },
+    {
+      key: 'acknowledged',
+      label: 'Acknowledged',
+      done: ackDone,
+      pending: false,
+      detail: ackDone
+        ? `By ${ev.acknowledgedByName || 'Guardian'} · ${formatTimestampWithSeconds(ev.acknowledgedAt)}`
+        : isEscalated
+          ? 'Unanswered after 60s — escalated'
+          : remainingSec !== null
+            ? `Waiting (${remainingSec}s until escalation)`
+            : 'Waiting for guardian response',
+    },
+  ];
+
+  return (
+    <ol className="mt-3 pt-3 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      {steps.map((step) => {
+        const icon = step.done ? (
+          <Check className="w-3.5 h-3.5 text-white" />
+        ) : step.key === 'seen' ? (
+          <Eye className="w-3 h-3 text-slate-500" />
+        ) : (
+          <Clock className="w-3 h-3 text-slate-500" />
+        );
+
+        return (
+          <li key={step.key} className="flex items-start gap-2.5">
+            <span
+              className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                step.done
+                  ? 'bg-[#15803D]'
+                  : step.pending
+                    ? 'bg-amber-200 border border-amber-400'
+                    : step.key === 'acknowledged' && isEscalated
+                      ? 'bg-[#C81E1E] text-white'
+                      : 'bg-slate-200'
+              }`}
+            >
+              {step.key === 'acknowledged' && isEscalated && !step.done ? (
+                <AlertTriangle className="w-3 h-3 text-white" />
+              ) : (
+                icon
+              )}
+            </span>
+            <div className="min-w-0">
+              <p
+                className={`text-xs font-semibold ${
+                  step.done
+                    ? 'text-[#15803D]'
+                    : step.key === 'acknowledged' && isEscalated
+                      ? 'text-[#C81E1E]'
+                      : 'text-slate-700'
+                }`}
+              >
+                {step.label}
+              </p>
+              <p className="text-[11px] text-slate-600 tabular-nums">{step.detail}</p>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function EmergencySosPage() {
   const { user, profile } = useAuth();
   const [activeLinks, setActiveLinks] = useState<GuardianLink[]>([]);
@@ -124,6 +242,8 @@ export function EmergencySosPage() {
   const gpsReqIdRef = useRef(0);
   const mountedRef = useRef(true);
   const latestSendAttemptRef = useRef(0);
+
+  const nowMs = useSosEscalation(events, pendingEventIds, user?.uid);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -560,7 +680,7 @@ export function EmergencySosPage() {
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6">
           <h2 className="text-base font-bold text-[#0F203D] mb-1">Your SOS Event Status</h2>
           <p className="text-xs text-slate-500 mb-5">
-            Updates live via Cloud Firestore when a linked guardian acknowledges your alert.
+            Updates live via Cloud Firestore across Sent, Delivered, Seen, and Acknowledged. Auto-escalation after {SOS_ESCALATION_SECONDS}s runs while the citizen app is open.
           </p>
 
           {actionError ? (
@@ -584,17 +704,44 @@ export function EmergencySosPage() {
                 const isOpen = ev.status === 'active' || ev.status === 'acknowledged';
                 const isPendingWrite = pendingEventIds.has(ev.id);
                 const hasCoords = ev.lat !== null && ev.lng !== null;
+                const isEscalated =
+                  ev.status === 'active' && Boolean(ev.escalated || ev.escalatedAt);
+                const createdMs = ev.createdAt?.toMillis?.();
+                const remainingSec =
+                  ev.status === 'active' && !isEscalated && !isPendingWrite && createdMs
+                    ? Math.max(0, SOS_ESCALATION_SECONDS - Math.floor((nowMs - createdMs) / 1000))
+                    : null;
+
                 return (
                   <div
                     key={ev.id}
                     className={`rounded-xl border p-4 ${
-                      ev.status === 'active'
-                        ? 'border-red-200 bg-red-50/40'
-                        : ev.status === 'acknowledged'
-                          ? 'border-amber-200 bg-amber-50/40'
-                          : 'border-slate-200 bg-white'
+                      isEscalated
+                        ? 'border-2 border-[#C81E1E] bg-red-50'
+                        : ev.status === 'active'
+                          ? 'border-red-200 bg-red-50/40'
+                          : ev.status === 'acknowledged'
+                            ? 'border-amber-200 bg-amber-50/40'
+                            : 'border-slate-200 bg-white'
                     }`}
                   >
+                    {isEscalated ? (
+                      <div
+                        role="alert"
+                        className="mb-3 rounded-lg bg-[#C81E1E] text-white p-3"
+                      >
+                        <p className="text-xs sm:text-sm font-extrabold uppercase tracking-wide flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          UNANSWERED — Escalated after {SOS_ESCALATION_SECONDS}s
+                        </p>
+                        <p className="text-xs text-red-100 mt-1">
+                          No guardian has acknowledged this alert. Call emergency services directly right now.
+                          Escalated {formatTimestampWithSeconds(ev.escalatedAt)}.
+                        </p>
+                        <EmergencyCallLinks compact />
+                      </div>
+                    ) : null}
+
                     <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
                       <SosStatusText status={ev.status} />
                       <span className="text-xs text-slate-500 tabular-nums">
@@ -623,15 +770,16 @@ export function EmergencySosPage() {
                       <p className="text-xs text-slate-600 mt-1.5">Note: {ev.note}</p>
                     ) : null}
 
-                    {ev.acknowledgedByName ? (
-                      <p className="text-xs font-medium text-[#15803D] mt-2">
-                        Acknowledged by {ev.acknowledgedByName} · {formatTimestamp(ev.acknowledgedAt)}
-                      </p>
-                    ) : ev.status === 'active' ? (
-                      <p className="text-xs text-slate-600 mt-2">
-                        {isPendingWrite
-                          ? 'Waiting for connection to confirm delivery to server.'
-                          : `Notified ${ev.guardianIds.length} ${ev.guardianIds.length === 1 ? 'guardian' : 'guardians'} — waiting for acknowledgement.`}
+                    <SosDeliveryTimeline
+                      ev={ev}
+                      isPendingWrite={isPendingWrite}
+                      isEscalated={isEscalated}
+                      remainingSec={remainingSec}
+                    />
+
+                    {ev.status === 'active' && !isEscalated && !isPendingWrite && remainingSec !== null ? (
+                      <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-3 tabular-nums">
+                        Escalation timer: <strong>{remainingSec}s</strong> remaining until UNANSWERED escalation (runs while the citizen app is open).
                       </p>
                     ) : null}
 

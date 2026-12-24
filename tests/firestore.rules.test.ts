@@ -232,6 +232,21 @@ describe('invite_codes and user_directory', () => {
 });
 
 describe('guardian_links', () => {
+  it('allows citizen get on nonexistent {citizenId}_{guardianId} link, denies others', async () => {
+    await seedUser('c1', 'Citizen One', 'citizen', 'MH-CIT001');
+    await seedUser('g1', 'Guardian One', 'guardian', 'MH-GRD001');
+    await seedUser('other', 'Other User', 'guardian', 'MH-OTH001');
+
+    const c1Db = testEnv.authenticatedContext('c1').firestore();
+    const g1Db = testEnv.authenticatedContext('g1').firestore();
+    const otherDb = testEnv.authenticatedContext('other').firestore();
+
+    const snap = await assertSucceeds(getDoc(doc(c1Db, 'guardian_links', 'c1_g1')));
+    assert.equal(snap.exists(), false);
+    await assertFails(getDoc(doc(g1Db, 'guardian_links', 'c1_g1')));
+    await assertFails(getDoc(doc(otherDb, 'guardian_links', 'c1_g1')));
+  });
+
   it('allows deterministic ID create with pending status and matching names, denies random ID or spoofed names', async () => {
     await seedUser('c1', 'Citizen One', 'citizen', 'MH-CIT001');
     await seedUser('g1', 'Guardian One', 'guardian', 'MH-GRD001');
@@ -600,6 +615,106 @@ describe('emergency_events and notifications', () => {
         relatedId: 'rep1',
         read: false,
         createdAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it('allows only linked guardians to record delivered/seen once and blocks early or guardian escalation', async () => {
+    await seedUser('c1', 'Citizen One', 'citizen', 'MH-CIT001');
+    await seedUser('g1', 'Guardian One', 'guardian', 'MH-GRD001');
+    await seedUser('stranger', 'Stranger', 'guardian', 'MH-STR001');
+    await seedLink('c1', 'Citizen One', 'g1', 'Guardian One', 'active');
+
+    const c1Db = testEnv.authenticatedContext('c1').firestore();
+    const g1Db = testEnv.authenticatedContext('g1').firestore();
+    const strangerDb = testEnv.authenticatedContext('stranger').firestore();
+
+    await assertSucceeds(
+      setDoc(doc(c1Db, 'emergency_events', 'ev_timeline'), {
+        citizenId: 'c1',
+        citizenName: 'Citizen One',
+        guardianIds: ['g1'],
+        status: 'active',
+        lat: null,
+        lng: null,
+        locationSource: 'unavailable',
+        locationText: 'Test timeline',
+        note: '',
+        isDemo: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Citizen and stranger cannot set delivered/seen
+    await assertFails(
+      updateDoc(doc(c1Db, 'emergency_events', 'ev_timeline'), {
+        deliveredAt: serverTimestamp(),
+        deliveredById: 'c1',
+        deliveredByName: 'Citizen One',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(strangerDb, 'emergency_events', 'ev_timeline'), {
+        deliveredAt: serverTimestamp(),
+        deliveredById: 'stranger',
+        deliveredByName: 'Stranger',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Linked guardian cannot spoof deliveredByName
+    await assertFails(
+      updateDoc(doc(g1Db, 'emergency_events', 'ev_timeline'), {
+        deliveredAt: serverTimestamp(),
+        deliveredById: 'g1',
+        deliveredByName: 'Fake Guardian',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Linked guardian records delivered & seen
+    await assertSucceeds(
+      updateDoc(doc(g1Db, 'emergency_events', 'ev_timeline'), {
+        deliveredAt: serverTimestamp(),
+        deliveredById: 'g1',
+        deliveredByName: 'Guardian One',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(g1Db, 'emergency_events', 'ev_timeline'), {
+        seenAt: serverTimestamp(),
+        seenById: 'g1',
+        seenByName: 'Guardian One',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Overwriting deliveredAt once set is denied
+    await assertFails(
+      updateDoc(doc(g1Db, 'emergency_events', 'ev_timeline'), {
+        deliveredAt: serverTimestamp(),
+        deliveredById: 'g1',
+        deliveredByName: 'Guardian One',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Escalation denied before 60s and denied for guardian
+    await assertFails(
+      updateDoc(doc(c1Db, 'emergency_events', 'ev_timeline'), {
+        escalated: true,
+        escalatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(g1Db, 'emergency_events', 'ev_timeline'), {
+        escalated: true,
+        escalatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       }),
     );
   });

@@ -13,6 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   ArrowRight,
   Copy,
   Check,
@@ -28,6 +29,7 @@ import {
 import { AppShell } from '../components/AppShell';
 import { IncidentStatusText, SosStatusText } from '../components/StatusLabels';
 import { useAuth } from '../context/AuthContext';
+import { useSosEscalation } from '../hooks/useSosEscalation';
 import {
   db,
   formatTimestamp,
@@ -38,6 +40,7 @@ import {
 import {
   FIELD_LIMITS,
   SOS_DEMO_NOTICE,
+  SOS_ESCALATION_SECONDS,
   type EmergencyEvent,
   type GuardianLink,
   type IncidentReport,
@@ -49,6 +52,7 @@ export function CitizenDashboardPage() {
   const { user, profile, updateUserProfile } = useAuth();
   const [links, setLinks] = useState<GuardianLink[]>([]);
   const [sosEvents, setSosEvents] = useState<EmergencyEvent[]>([]);
+  const [pendingSosIds, setPendingSosIds] = useState<Set<string>>(() => new Set());
   const [myReports, setMyReports] = useState<IncidentReport[]>([]);
   const [inviteInput, setInviteInput] = useState('');
   const [relationship, setRelationship] = useState('Family Member');
@@ -86,11 +90,16 @@ export function CitizenDashboardPage() {
     const unsubSos = onSnapshot(
       query(collection(db, 'emergency_events'), where('citizenId', '==', user.uid), limit(10)),
       (snap) => {
-        const items = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<EmergencyEvent, 'id'>),
-        }));
+        const pending = new Set<string>();
+        const items = snap.docs.map((d) => {
+          if (d.metadata.hasPendingWrites) pending.add(d.id);
+          return {
+            id: d.id,
+            ...(d.data() as Omit<EmergencyEvent, 'id'>),
+          };
+        });
         items.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setPendingSosIds(pending);
         setSosEvents(items);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'emergency_events'),
@@ -116,7 +125,20 @@ export function CitizenDashboardPage() {
     };
   }, [user]);
 
+  const nowMs = useSosEscalation(sosEvents, pendingSosIds, user?.uid);
   const activeSos = sosEvents.find((e) => e.status === 'active' || e.status === 'acknowledged');
+  const activeSosEscalated =
+    Boolean(activeSos) &&
+    activeSos!.status === 'active' &&
+    Boolean(activeSos!.escalated || activeSos!.escalatedAt);
+  const activeSosRemainingSec =
+    activeSos &&
+    activeSos.status === 'active' &&
+    !activeSosEscalated &&
+    !pendingSosIds.has(activeSos.id) &&
+    activeSos.createdAt?.toMillis
+      ? Math.max(0, SOS_ESCALATION_SECONDS - Math.floor((nowMs - activeSos.createdAt.toMillis()) / 1000))
+      : null;
   const activeGuardiansCount = links.filter((l) => l.status === 'active').length;
 
   const handleCopyInvite = async () => {
@@ -266,23 +288,65 @@ export function CitizenDashboardPage() {
 
       {/* Live SOS Alert Banner if active */}
       {activeSos ? (
-        <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <SosStatusText status={activeSos.status} />
-            <p className="text-sm text-slate-700 mt-1">
-              {activeSos.locationText}
-              {activeSos.acknowledgedByName
-                ? ` · Acknowledged by ${activeSos.acknowledgedByName}`
-                : ' · Waiting for a linked guardian to acknowledge'}
-            </p>
+        <div
+          className={`mb-6 rounded-xl p-5 flex flex-col gap-3 ${
+            activeSosEscalated
+              ? 'bg-red-50 border-2 border-[#C81E1E]'
+              : 'bg-red-50 border border-red-200'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              {activeSosEscalated ? (
+                <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[#C81E1E] mb-1">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  UNANSWERED — Escalated after {SOS_ESCALATION_SECONDS}s
+                </p>
+              ) : null}
+              <SosStatusText status={activeSos.status} />
+              <p className="text-sm text-slate-700 mt-1">
+                {activeSos.locationText}
+                {activeSos.acknowledgedByName
+                  ? ` · Acknowledged by ${activeSos.acknowledgedByName}`
+                  : activeSos.seenByName
+                    ? ` · Seen by ${activeSos.seenByName}`
+                    : activeSos.deliveredByName
+                      ? ` · Delivered to ${activeSos.deliveredByName}`
+                      : pendingSosIds.has(activeSos.id)
+                        ? ' · Pending offline'
+                        : ' · Sent (waiting for guardian app)'}
+                {activeSosRemainingSec !== null ? ` · Escalates in ${activeSosRemainingSec}s` : ''}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Auto-escalation runs while the citizen app is open.
+              </p>
+            </div>
+            <Link
+              to="/sos"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F203D] text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center"
+            >
+              Manage Alert
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
-          <Link
-            to="/sos"
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F203D] text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0"
-          >
-            Manage Alert
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+          {activeSosEscalated ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="tel:15"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-xs font-semibold rounded-lg"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                Call Police 15
+              </a>
+              <a
+                href="tel:1122"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F203D] hover:bg-[#17305A] text-white text-xs font-semibold rounded-lg"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                Call Rescue 1122
+              </a>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
