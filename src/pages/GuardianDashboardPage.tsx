@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
-  addDoc,
   collection,
   doc,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
-  updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   AlertOctagon,
@@ -44,6 +43,7 @@ export function GuardianDashboardPage() {
   const [events, setEvents] = useState<EmergencyEvent[]>([]);
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
 
   useEffect(() => {
     if (!user) return;
@@ -95,21 +95,32 @@ export function GuardianDashboardPage() {
 
   const handleRespondLink = async (link: GuardianLink, decision: 'active' | 'revoked') => {
     if (!user || !profile) return;
+    setActionError('');
+    const expectedId = `${link.citizenId}_${user.uid}`;
+    if (link.id !== expectedId) {
+      setActionError(
+        'This is a legacy link created with an older ID format. Ask the citizen to remove it and send a new guardian request using your invite code.',
+      );
+      return;
+    }
     setBusyId(link.id);
     try {
-      await updateDoc(doc(db, 'guardian_links', link.id), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'guardian_links', link.id), {
         status: decision,
         updatedAt: serverTimestamp(),
       });
       if (decision === 'active') {
-        await addDoc(collection(db, 'notifications'), {
+        const senderName = safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax);
+        const notifRef = doc(collection(db, 'notifications'));
+        batch.set(notifRef, {
           recipientId: link.citizenId,
           senderId: user.uid,
-          senderName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+          senderName,
           type: 'guardian_accepted',
           title: 'Guardian Request Accepted',
           body: safeClamp(
-            `${profile.displayName} accepted your guardian link and will receive your SOS demo alerts.`,
+            `${senderName} accepted your guardian link and will receive your SOS demo alerts.`,
             FIELD_LIMITS.notifBodyMax,
           ),
           relatedId: link.id,
@@ -117,6 +128,7 @@ export function GuardianDashboardPage() {
           createdAt: serverTimestamp(),
         });
       }
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `guardian_links/${link.id}`);
     } finally {
@@ -126,30 +138,35 @@ export function GuardianDashboardPage() {
 
   const handleAcknowledge = async (ev: EmergencyEvent) => {
     if (!user || !profile) return;
+    setActionError('');
     setBusyId(ev.id);
     try {
-      await updateDoc(doc(db, 'emergency_events', ev.id), {
+      const senderName = safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'emergency_events', ev.id), {
         status: 'acknowledged',
         acknowledgedById: user.uid,
-        acknowledgedByName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+        acknowledgedByName: senderName,
         acknowledgedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      await addDoc(collection(db, 'notifications'), {
+      const notifRef = doc(collection(db, 'notifications'));
+      batch.set(notifRef, {
         recipientId: ev.citizenId,
         senderId: user.uid,
-        senderName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+        senderName,
         type: 'sos_acknowledged',
-        title: `SOS Acknowledged by ${profile.displayName}`,
+        title: `SOS Acknowledged by ${senderName}`,
         body: safeClamp(
-          `${profile.displayName} has seen and acknowledged your active SOS alert.`,
+          `${senderName} has seen and acknowledged your active SOS alert.`,
           FIELD_LIMITS.notifBodyMax,
         ),
         relatedId: ev.id,
         read: false,
         createdAt: serverTimestamp(),
       });
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `emergency_events/${ev.id}`);
     } finally {
@@ -187,6 +204,13 @@ export function GuardianDashboardPage() {
           </button>
         </div>
       </div>
+
+      {/* Inline Action Error */}
+      {actionError ? (
+        <div role="alert" className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4 text-xs sm:text-sm text-red-900">
+          {actionError}
+        </div>
+      ) : null}
 
       {/* Incoming Active SOS Alerts Banner */}
       {activeAlerts.length > 0 ? (

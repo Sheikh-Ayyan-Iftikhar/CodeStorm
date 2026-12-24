@@ -59,6 +59,85 @@ service cloud.firestore {
       return (lat == null && lng == null) || isValidLatLng(lat, lng);
     }
 
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function linkDocId(citizenId, guardianId) {
+      return citizenId + '_' + guardianId;
+    }
+
+    function profileDisplayName(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.displayName;
+    }
+
+    function matchesProfileName(uid, suppliedName) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+             suppliedName == profileDisplayName(uid);
+    }
+
+    function hasLinkWithStatus(citizenId, guardianId, expectedStatus) {
+      return exists(/databases/$(database)/documents/guardian_links/$(linkDocId(citizenId, guardianId))) &&
+             get(/databases/$(database)/documents/guardian_links/$(linkDocId(citizenId, guardianId))).data.status == expectedStatus;
+    }
+
+    function hasLinkAfterWithStatus(citizenId, guardianId, expectedStatus) {
+      return existsAfter(/databases/$(database)/documents/guardian_links/$(linkDocId(citizenId, guardianId))) &&
+             getAfter(/databases/$(database)/documents/guardian_links/$(linkDocId(citizenId, guardianId))).data.status == expectedStatus;
+    }
+
+    function isActiveGuardianAt(citizenId, guardianIds, idx) {
+      return guardianIds.size() <= idx || (
+        isValidId(guardianIds[idx]) &&
+        guardianIds[idx] != citizenId &&
+        hasLinkWithStatus(citizenId, guardianIds[idx], 'active')
+      );
+    }
+
+    function allActiveGuardians(citizenId, guardianIds) {
+      return guardianIds.size() <= 5 &&
+             isActiveGuardianAt(citizenId, guardianIds, 0) &&
+             isActiveGuardianAt(citizenId, guardianIds, 1) &&
+             isActiveGuardianAt(citizenId, guardianIds, 2) &&
+             isActiveGuardianAt(citizenId, guardianIds, 3) &&
+             isActiveGuardianAt(citizenId, guardianIds, 4);
+    }
+
+    function isAuthorizedNotificationCreate(data) {
+      return (
+        data.type == 'guardian_request' &&
+        data.relatedId == linkDocId(data.senderId, data.recipientId) &&
+        hasLinkAfterWithStatus(data.senderId, data.recipientId, 'pending')
+      ) || (
+        data.type == 'sos_alert' &&
+        isValidId(data.relatedId) &&
+        hasLinkWithStatus(data.senderId, data.recipientId, 'active') &&
+        existsAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)) &&
+        getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.citizenId == data.senderId &&
+        data.recipientId in getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.guardianIds &&
+        getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.status == 'active'
+      ) || (
+        data.type == 'guardian_accepted' &&
+        data.relatedId == linkDocId(data.recipientId, data.senderId) &&
+        hasLinkAfterWithStatus(data.recipientId, data.senderId, 'active')
+      ) || (
+        data.type == 'sos_acknowledged' &&
+        isValidId(data.relatedId) &&
+        hasLinkWithStatus(data.recipientId, data.senderId, 'active') &&
+        existsAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)) &&
+        getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.citizenId == data.recipientId &&
+        data.senderId in getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.guardianIds &&
+        getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.status == 'acknowledged' &&
+        getAfter(/databases/$(database)/documents/emergency_events/$(data.relatedId)).data.acknowledgedById == data.senderId
+      ) || (
+        data.type == 'incident_update' &&
+        isOfficial() &&
+        isValidId(data.relatedId) &&
+        existsAfter(/databases/$(database)/documents/incident_reports/$(data.relatedId)) &&
+        getAfter(/databases/$(database)/documents/incident_reports/$(data.relatedId)).data.reporterId == data.recipientId
+      );
+    }
+
     // ---------- Validation Blueprints ----------
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'inviteCode', 'createdAt', 'updatedAt']) &&
@@ -83,9 +162,19 @@ service cloud.firestore {
              isValidId(data.uid) &&
              isNonEmptyString(data.displayName, 1, 80) &&
              data.role in ['citizen', 'guardian'] &&
-             isNonEmptyString(data.inviteCode, 6, 12) &&
-             data.inviteCode.matches('^[A-Z0-9\\-]+$') &&
+             isValidInviteCode(data.inviteCode) &&
              data.updatedAt is timestamp;
+    }
+
+    function isValidInviteCodeDoc(data, code) {
+      return data.keys().hasAll(['code', 'uid', 'displayName', 'role', 'createdAt']) &&
+             data.keys().hasOnly(['code', 'uid', 'displayName', 'role', 'createdAt']) &&
+             data.code == code &&
+             isValidInviteCode(data.code) &&
+             isValidId(data.uid) &&
+             isNonEmptyString(data.displayName, 1, 80) &&
+             data.role in ['citizen', 'guardian'] &&
+             data.createdAt is timestamp;
     }
 
     function isValidGuardianLink(data) {
@@ -108,8 +197,12 @@ service cloud.firestore {
              isValidId(data.citizenId) &&
              isNonEmptyString(data.citizenName, 1, 80) &&
              data.guardianIds is list &&
-             data.guardianIds.size() <= 10 &&
-             (data.guardianIds.size() == 0 || data.guardianIds[0] is string) &&
+             data.guardianIds.size() <= 5 &&
+             (data.guardianIds.size() <= 0 || isValidId(data.guardianIds[0])) &&
+             (data.guardianIds.size() <= 1 || isValidId(data.guardianIds[1])) &&
+             (data.guardianIds.size() <= 2 || isValidId(data.guardianIds[2])) &&
+             (data.guardianIds.size() <= 3 || isValidId(data.guardianIds[3])) &&
+             (data.guardianIds.size() <= 4 || isValidId(data.guardianIds[4])) &&
              data.status in ['active', 'acknowledged', 'resolved', 'cancelled'] &&
              isValidNullableLatLng(data.lat, data.lng) &&
              data.locationSource in ['gps', 'manual', 'unavailable'] &&
@@ -255,10 +348,10 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // ---------- Non-PII User Directory (Invite Code Lookup) ----------
+    // ---------- Non-PII User Directory (Exact UID Lookup Only) ----------
     match /user_directory/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.inviteCode is string;
+      allow list: if false;
       allow create: if isValidId(userId) &&
         isOwner(userId) &&
         isValidDirectoryEntry(incoming(), userId) &&
@@ -277,6 +370,24 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
+    // ---------- Immutable Invite Codes ----------
+    match /invite_codes/{code} {
+      allow get: if isValidInviteCode(code) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidInviteCode(code) &&
+        isSignedIn() &&
+        !exists(/databases/$(database)/documents/invite_codes/$(code)) &&
+        isValidInviteCodeDoc(incoming(), code) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        incoming().code == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.inviteCode &&
+        incoming().displayName == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.displayName &&
+        incoming().role == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+      allow update: if false;
+      allow delete: if false;
+    }
+
     // ---------- Guardian Links ----------
     match /guardian_links/{linkId} {
       allow get: if isValidId(linkId) && isSignedIn() && (
@@ -292,19 +403,24 @@ service cloud.firestore {
       allow create: if isValidId(linkId) &&
         isSignedIn() &&
         isValidGuardianLink(incoming()) &&
+        linkId == linkDocId(incoming().citizenId, incoming().guardianId) &&
         incoming().citizenId == request.auth.uid &&
+        matchesProfileName(request.auth.uid, incoming().citizenName) &&
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/user_directory/$(incoming().guardianId));
+        exists(/databases/$(database)/documents/user_directory/$(incoming().guardianId)) &&
+        incoming().guardianName == get(/databases/$(database)/documents/user_directory/$(incoming().guardianId)).data.displayName;
       allow update: if isValidId(linkId) &&
         isSignedIn() &&
         isValidGuardianLink(incoming()) &&
+        linkId == linkDocId(existing().citizenId, existing().guardianId) &&
         incoming().citizenId == existing().citizenId &&
         incoming().guardianId == existing().guardianId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() || (
+          // Only that guardian may transition pending -> active.
+          (
             existing().guardianId == request.auth.uid &&
             existing().status == 'pending' &&
             incoming().status in ['active', 'revoked'] &&
@@ -314,6 +430,9 @@ service cloud.firestore {
             existing().status in ['pending', 'active'] &&
             incoming().status == 'revoked' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) || (
+            isAdmin() &&
+            !(existing().status == 'pending' && incoming().status == 'active')
           )
         );
       allow delete: if isValidId(linkId) && isSignedIn() && (
@@ -339,6 +458,8 @@ service cloud.firestore {
         isSignedIn() &&
         isValidEmergencyEvent(incoming()) &&
         incoming().citizenId == request.auth.uid &&
+        matchesProfileName(request.auth.uid, incoming().citizenName) &&
+        allActiveGuardians(incoming().citizenId, incoming().guardianIds) &&
         incoming().status == 'active' &&
         incoming().isDemo == true &&
         incoming().createdAt == request.time &&
@@ -352,12 +473,14 @@ service cloud.firestore {
           isAdmin() || (
             // Terminal State Locking: resolved or cancelled cannot be modified by non-admins
             existing().status in ['active', 'acknowledged'] && (
-              // Linked Guardian acknowledges alert
+              // Active linked Guardian acknowledges alert
               (
                 request.auth.uid in existing().guardianIds &&
+                hasLinkWithStatus(existing().citizenId, request.auth.uid, 'active') &&
                 existing().status == 'active' &&
                 incoming().status == 'acknowledged' &&
                 incoming().acknowledgedById == request.auth.uid &&
+                matchesProfileName(request.auth.uid, incoming().acknowledgedByName) &&
                 incoming().acknowledgedAt == request.time &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'acknowledgedById', 'acknowledgedByName', 'acknowledgedAt', 'updatedAt'
@@ -435,8 +558,11 @@ service cloud.firestore {
         isSignedIn() &&
         isValidNotification(incoming()) &&
         incoming().senderId == request.auth.uid &&
+        incoming().recipientId != request.auth.uid &&
+        matchesProfileName(request.auth.uid, incoming().senderName) &&
         incoming().read == false &&
-        incoming().createdAt == request.time;
+        incoming().createdAt == request.time &&
+        isAuthorizedNotificationCreate(incoming());
       allow update: if isValidId(notificationId) &&
         isSignedIn() &&
         isValidNotification(incoming()) &&

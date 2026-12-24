@@ -1,6 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
-  addDoc,
   collection,
   doc,
   limit,
@@ -8,7 +7,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   BadgeCheck,
@@ -103,30 +102,41 @@ export function OfficialDashboardPage() {
     setSaving(true);
     setFeedback('');
     try {
-      await updateDoc(doc(db, 'incident_reports', selected.id), {
+      const senderName = safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'incident_reports', selected.id), {
         status: nextStatus,
         officialNote: safeClamp(note, FIELD_LIMITS.officialNoteMax),
         reviewedById: user.uid,
-        reviewedByName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+        reviewedByName: senderName,
         updatedAt: serverTimestamp(),
       });
 
-      await addDoc(collection(db, 'notifications'), {
-        recipientId: selected.reporterId,
-        senderId: user.uid,
-        senderName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
-        type: 'incident_update',
-        title: `Report Updated: ${nextStatus}`,
-        body: safeClamp(
-          `Your report "${selected.title}" is now marked ${nextStatus}.${note ? ` Note: ${note}` : ''}`,
-          FIELD_LIMITS.notifBodyMax,
-        ),
-        relatedId: selected.id,
-        read: false,
-        createdAt: serverTimestamp(),
-      });
+      if (selected.reporterId !== user.uid) {
+        const notifRef = doc(collection(db, 'notifications'));
+        batch.set(notifRef, {
+          recipientId: selected.reporterId,
+          senderId: user.uid,
+          senderName,
+          type: 'incident_update',
+          title: `Report Updated: ${nextStatus}`,
+          body: safeClamp(
+            `Your report "${selected.title}" is now marked ${nextStatus}.${note ? ` Note: ${note}` : ''}`,
+            FIELD_LIMITS.notifBodyMax,
+          ),
+          relatedId: selected.id,
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      }
 
-      setFeedback(`Updated "${selected.title}" to ${nextStatus} and notified the reporter.`);
+      await batch.commit();
+
+      setFeedback(
+        selected.reporterId !== user.uid
+          ? `Updated "${selected.title}" to ${nextStatus} and notified the reporter.`
+          : `Updated "${selected.title}" to ${nextStatus}.`,
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `incident_reports/${selected.id}`);
     } finally {

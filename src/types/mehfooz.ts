@@ -84,6 +84,16 @@ export interface UserDirectoryEntry {
   updatedAt?: Timestamp;
 }
 
+export interface InviteCodeEntry {
+  code: string;
+  uid: string;
+  displayName: string;
+  role: UserRole;
+  createdAt?: Timestamp;
+}
+
+export const MAX_SOS_GUARDIANS = 5;
+
 export interface GuardianLink {
   id: string;
   citizenId: string;

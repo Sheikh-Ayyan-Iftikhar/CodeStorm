@@ -124,27 +124,84 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         const userRef = doc(db, 'users', uid);
         const dirRef = doc(db, 'user_directory', uid);
+        let activePath = `users/${uid}`;
 
         try {
           await runTransaction(db, async (tx) => {
             // All reads must happen before any writes inside a Firestore transaction.
+            activePath = `users/${uid}`;
             const [userSnap, dirSnap] = await Promise.all([tx.get(userRef), tx.get(dirRef)]);
 
             if (userSnap.exists()) {
-              if (!dirSnap.exists()) {
-                const existingProfile = userSnap.data() as UserProfile;
+              const existingProfile = userSnap.data() as UserProfile;
+              const rawCode =
+                typeof existingProfile.inviteCode === 'string' ? existingProfile.inviteCode : '';
+              const validExistingCode = /^[A-Z0-9-]{6,12}$/.test(rawCode);
+              const existingRoleValid =
+                existingProfile.role === 'citizen' || existingProfile.role === 'guardian';
+              const existingName =
+                typeof existingProfile.displayName === 'string' ? existingProfile.displayName : '';
+              const existingNameValid =
+                existingName.length >= 1 && existingName.length <= FIELD_LIMITS.displayNameMax;
+
+              const existingInviteRef = validExistingCode
+                ? doc(db, 'invite_codes', rawCode)
+                : null;
+              if (existingInviteRef) {
+                activePath = `invite_codes/${rawCode}`;
+              }
+              const existingInviteSnap = existingInviteRef
+                ? await tx.get(existingInviteRef)
+                : null;
+
+              if (!dirSnap.exists() && validExistingCode && existingRoleValid && existingNameValid) {
+                activePath = `user_directory/${uid}`;
                 tx.set(dirRef, {
                   uid,
-                  displayName: safeClamp(existingProfile.displayName, FIELD_LIMITS.displayNameMax),
-                  role: existingProfile.role === 'guardian' ? 'guardian' : 'citizen',
-                  inviteCode: existingProfile.inviteCode,
+                  displayName: existingName,
+                  role: existingProfile.role,
+                  inviteCode: rawCode,
                   updatedAt: serverTimestamp(),
+                });
+              }
+
+              if (
+                existingInviteRef &&
+                existingInviteSnap &&
+                !existingInviteSnap.exists() &&
+                existingRoleValid &&
+                existingNameValid
+              ) {
+                activePath = `invite_codes/${rawCode}`;
+                tx.set(existingInviteRef, {
+                  code: rawCode,
+                  uid,
+                  displayName: existingName,
+                  role: existingProfile.role,
+                  createdAt: serverTimestamp(),
                 });
               }
               return;
             }
 
-            const inviteCode = generateInviteCode();
+            // Pick a unique CSPRNG invite code (retry up to 5 times if collision occurs).
+            let inviteCode = '';
+            let inviteRef: ReturnType<typeof doc> | null = null;
+            for (let attempt = 0; attempt < 5; attempt++) {
+              const candidate = generateInviteCode();
+              const candidateRef = doc(db, 'invite_codes', candidate);
+              activePath = `invite_codes/${candidate}`;
+              const candidateSnap = await tx.get(candidateRef);
+              if (!candidateSnap.exists()) {
+                inviteCode = candidate;
+                inviteRef = candidateRef;
+                break;
+              }
+            }
+            if (!inviteCode || !inviteRef) {
+              throw new Error('Could not allocate a unique invite code. Please try again.');
+            }
+
             const displayName = safeClamp(
               resolvedName ||
                 firebaseUser.displayName ||
@@ -170,8 +227,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               profileDoc.area = safeClamp(resolvedArea, FIELD_LIMITS.areaMax);
             }
 
+            activePath = `users/${uid}`;
             tx.set(userRef, profileDoc);
             if (!dirSnap.exists()) {
+              activePath = `user_directory/${uid}`;
               tx.set(dirRef, {
                 uid,
                 displayName,
@@ -180,9 +239,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 updatedAt: serverTimestamp(),
               });
             }
+            activePath = `invite_codes/${inviteCode}`;
+            tx.set(inviteRef, {
+              code: inviteCode,
+              uid,
+              displayName,
+              role: resolvedRole,
+              createdAt: serverTimestamp(),
+            });
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+          handleFirestoreError(err, OperationType.WRITE, activePath);
         }
 
         let freshSnap;

@@ -1,16 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  addDoc,
   collection,
+  deleteDoc,
+  doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   where,
-  getDocs,
-  deleteDoc,
-  doc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   ArrowRight,
@@ -41,6 +41,7 @@ import {
   type EmergencyEvent,
   type GuardianLink,
   type IncidentReport,
+  type InviteCodeEntry,
   type UserDirectoryEntry,
 } from '../types/mehfooz';
 
@@ -135,57 +136,85 @@ export function CitizenDashboardPage() {
     const code = inviteInput.trim().toUpperCase();
     if (!code) return;
     setLinkStatus(null);
+    if (!/^[A-Z0-9-]{6,12}$/.test(code)) {
+      setLinkStatus({
+        kind: 'err',
+        text: 'Invite code format looks invalid. Enter the code shown on your Guardian Desk.',
+      });
+      return;
+    }
     setLinking(true);
 
     try {
-      const q = query(
-        collection(db, 'user_directory'),
-        where('inviteCode', '==', code),
-        limit(2),
-      );
-      const snap = await getDocs(q);
-      if (snap.empty) {
+      const inviteSnap = await getDoc(doc(db, 'invite_codes', code));
+      if (!inviteSnap.exists()) {
         setLinkStatus({
           kind: 'err',
           text: 'No Mehfooz account matched that invite code. Check the code on your Guardian account.',
         });
         return;
       }
-      const target = snap.docs[0].data() as UserDirectoryEntry;
-      if (target.uid === user.uid) {
+      const inviteData = inviteSnap.data() as InviteCodeEntry;
+      if (inviteData.uid === user.uid) {
         setLinkStatus({ kind: 'err', text: 'You cannot link your own account as your guardian.' });
         return;
       }
-      if (links.some((l) => l.guardianId === target.uid && l.status !== 'revoked')) {
-        setLinkStatus({ kind: 'err', text: `${target.displayName} is already linked or pending.` });
+
+      const targetSnap = await getDoc(doc(db, 'user_directory', inviteData.uid));
+      if (!targetSnap.exists()) {
+        setLinkStatus({
+          kind: 'err',
+          text: 'Guardian profile directory entry was not found. Ask them to sign in once and try again.',
+        });
         return;
       }
+      const target = targetSnap.data() as UserDirectoryEntry;
 
-      const linkRef = await addDoc(collection(db, 'guardian_links'), {
+      const linkId = `${user.uid}_${target.uid}`;
+      const linkRef = doc(db, 'guardian_links', linkId);
+      const existingLinkSnap = await getDoc(linkRef);
+      if (existingLinkSnap.exists()) {
+        const existingStatus = (existingLinkSnap.data() as Partial<GuardianLink>).status;
+        if (existingStatus === 'revoked') {
+          await deleteDoc(linkRef);
+        } else {
+          setLinkStatus({ kind: 'err', text: `${target.displayName} is already linked or pending.` });
+          return;
+        }
+      }
+
+      const batch = writeBatch(db);
+      const citizenName = safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax);
+      const guardianName = safeClamp(target.displayName, FIELD_LIMITS.displayNameMax);
+
+      batch.set(linkRef, {
         citizenId: user.uid,
-        citizenName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+        citizenName,
         guardianId: target.uid,
-        guardianName: safeClamp(target.displayName, FIELD_LIMITS.displayNameMax),
+        guardianName,
         relationship: safeClamp(relationship || 'Trusted Contact', FIELD_LIMITS.relationshipMax),
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      await addDoc(collection(db, 'notifications'), {
+      const notifRef = doc(collection(db, 'notifications'));
+      batch.set(notifRef, {
         recipientId: target.uid,
         senderId: user.uid,
-        senderName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+        senderName: citizenName,
         type: 'guardian_request',
         title: 'New Guardian Link Request',
         body: safeClamp(
-          `${profile.displayName} asked you to be their trusted guardian (${relationship || 'Trusted Contact'}).`,
+          `${citizenName} asked you to be their trusted guardian (${relationship || 'Trusted Contact'}).`,
           FIELD_LIMITS.notifBodyMax,
         ),
-        relatedId: linkRef.id,
+        relatedId: linkId,
         read: false,
         createdAt: serverTimestamp(),
       });
+
+      await batch.commit();
 
       setInviteInput('');
       setLinkStatus({

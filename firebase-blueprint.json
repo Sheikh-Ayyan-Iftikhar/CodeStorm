@@ -30,6 +30,19 @@
       },
       "required": ["uid", "displayName", "role", "inviteCode", "updatedAt"]
     },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Immutable lookup document mapping a unique invite code to its owner.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 12, "pattern": "^[A-Z0-9\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["citizen", "guardian"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "uid", "displayName", "role", "createdAt"]
+    },
     "GuardianLink": {
       "title": "GuardianLink",
       "description": "Connection between a Citizen and a trusted Guardian.",
@@ -53,7 +66,7 @@
       "properties": {
         "citizenId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "citizenName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "guardianIds": { "type": "array" },
+        "guardianIds": { "type": "array", "maxItems": 5 },
         "status": { "type": "string", "enum": ["active", "acknowledged", "resolved", "cancelled"] },
         "lat": { "type": ["number", "null"] },
         "lng": { "type": ["number", "null"] },
@@ -167,7 +180,11 @@
     },
     "/user_directory/{userId}": {
       "schema": { "$ref": "#/entities/UserDirectoryEntry" },
-      "description": "Non-PII directory for invite-code guardian linking."
+      "description": "Non-PII user display entries (non-listable; fetched by exact UID)."
+    },
+    "/invite_codes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCode" },
+      "description": "Immutable invite-code lookup documents (get allowed, list denied)."
     },
     "/guardian_links/{linkId}": {
       "schema": { "$ref": "#/entities/GuardianLink" },

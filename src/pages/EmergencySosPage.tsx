@@ -34,6 +34,7 @@ import {
 } from '../lib/firebase';
 import {
   FIELD_LIMITS,
+  MAX_SOS_GUARDIANS,
   SOS_DEMO_NOTICE,
   type EmergencyEvent,
   type GuardianLink,
@@ -287,13 +288,23 @@ export function EmergencySosPage() {
     setSubmitting(true);
     setSosSendState({ status: 'sending', message: 'Sending SOS alert to server…' });
 
-    const guardianIds = activeLinks.slice(0, 10).map((l) => l.guardianId);
+    const eligibleLinks: GuardianLink[] = [];
+    const seenGuardianIds = new Set<string>();
+    for (const link of activeLinks) {
+      if (link.id !== `${user.uid}_${link.guardianId}`) continue;
+      if (seenGuardianIds.has(link.guardianId)) continue;
+      seenGuardianIds.add(link.guardianId);
+      eligibleLinks.push(link);
+      if (eligibleLinks.length >= MAX_SOS_GUARDIANS) break;
+    }
+    const guardianIds = eligibleLinks.map((l) => l.guardianId);
+    const citizenName = safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax);
     const eventRef = doc(collection(db, 'emergency_events'));
     const batch = writeBatch(db);
 
     batch.set(eventRef, {
       citizenId: user.uid,
-      citizenName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+      citizenName,
       guardianIds,
       status: 'active',
       lat: finalLat,
@@ -306,14 +317,14 @@ export function EmergencySosPage() {
       updatedAt: serverTimestamp(),
     });
 
-    for (const link of activeLinks.slice(0, 10)) {
+    for (const link of eligibleLinks) {
       const notifRef = doc(collection(db, 'notifications'));
       batch.set(notifRef, {
         recipientId: link.guardianId,
         senderId: user.uid,
-        senderName: safeClamp(profile.displayName, FIELD_LIMITS.displayNameMax),
+        senderName: citizenName,
         type: 'sos_alert',
-        title: `SOS Alert from ${profile.displayName}`,
+        title: `SOS Alert from ${citizenName}`,
         body: safeClamp(
           `In-app demo SOS triggered. Location: ${finalText}${hasCoords ? ` (${finalLat.toFixed(4)}, ${finalLng.toFixed(4)})` : ' (coordinates unavailable)'}.${note ? ` Note: ${note}` : ''}`,
           FIELD_LIMITS.notifBodyMax,
@@ -531,7 +542,15 @@ export function EmergencySosPage() {
               </p>
             ) : (
               <p className="text-xs text-slate-500">
-                Will notify: {activeLinks.map((l) => l.guardianName).join(', ')}
+                Will notify:{' '}
+                {activeLinks
+                  .filter((l) => l.id === `${user?.uid}_${l.guardianId}`)
+                  .slice(0, MAX_SOS_GUARDIANS)
+                  .map((l) => l.guardianName)
+                  .join(', ') || 'No migrated active links'}
+                {activeLinks.length > MAX_SOS_GUARDIANS
+                  ? ` (max ${MAX_SOS_GUARDIANS} per SOS alert)`
+                  : ''}
               </p>
             )}
           </div>

@@ -100,10 +100,13 @@ export async function testConnection(): Promise<boolean> {
 }
 
 export function generateInviteCode(): string {
+  // Alphabet length is 32 (power of 2), so masking with 31 has zero modulo bias.
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
   let suffix = '';
-  for (let i = 0; i < 6; i++) {
-    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  for (let i = 0; i < bytes.length; i++) {
+    suffix += alphabet[bytes[i] & 31];
   }
   return `MH-${suffix}`;
 }
