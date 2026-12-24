@@ -1,0 +1,459 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'binteiftikhar55@gmail.com')
+      );
+    }
+
+    function isOfficial() {
+      return isAdmin() || (
+        isSignedIn() && exists(/databases/$(database)/documents/officials/$(request.auth.uid))
+      );
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidLatLng(lat, lng) {
+      return (lat is int || lat is float) && lat >= -90 && lat <= 90 &&
+             (lng is int || lng is float) && lng >= -180 && lng <= 180;
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'inviteCode', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'area', 'role', 'inviteCode', 'createdAt', 'updatedAt']) &&
+             data.uid == userId &&
+             isValidId(data.uid) &&
+             isNonEmptyString(data.displayName, 1, 80) &&
+             isNonEmptyString(data.email, 3, 160) &&
+             isOptionalString(data, 'phone', 30) &&
+             isOptionalString(data, 'area', 120) &&
+             data.role in ['citizen', 'guardian'] &&
+             isNonEmptyString(data.inviteCode, 6, 12) &&
+             data.inviteCode.matches('^[A-Z0-9\\-]+$') &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDirectoryEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'inviteCode', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'displayName', 'role', 'inviteCode', 'updatedAt']) &&
+             data.uid == userId &&
+             isValidId(data.uid) &&
+             isNonEmptyString(data.displayName, 1, 80) &&
+             data.role in ['citizen', 'guardian'] &&
+             isNonEmptyString(data.inviteCode, 6, 12) &&
+             data.inviteCode.matches('^[A-Z0-9\\-]+$') &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidGuardianLink(data) {
+      return data.keys().hasAll(['citizenId', 'citizenName', 'guardianId', 'guardianName', 'relationship', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['citizenId', 'citizenName', 'guardianId', 'guardianName', 'relationship', 'status', 'createdAt', 'updatedAt']) &&
+             isValidId(data.citizenId) &&
+             isValidId(data.guardianId) &&
+             data.citizenId != data.guardianId &&
+             isNonEmptyString(data.citizenName, 1, 80) &&
+             isNonEmptyString(data.guardianName, 1, 80) &&
+             isNonEmptyString(data.relationship, 1, 60) &&
+             data.status in ['pending', 'active', 'revoked'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyEvent(data) {
+      return data.keys().hasAll(['citizenId', 'citizenName', 'guardianIds', 'status', 'lat', 'lng', 'locationSource', 'locationText', 'note', 'isDemo', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['citizenId', 'citizenName', 'guardianIds', 'status', 'lat', 'lng', 'locationSource', 'locationText', 'note', 'acknowledgedById', 'acknowledgedByName', 'acknowledgedAt', 'resolvedAt', 'isDemo', 'createdAt', 'updatedAt']) &&
+             isValidId(data.citizenId) &&
+             isNonEmptyString(data.citizenName, 1, 80) &&
+             data.guardianIds is list &&
+             data.guardianIds.size() <= 10 &&
+             (data.guardianIds.size() == 0 || data.guardianIds[0] is string) &&
+             data.status in ['active', 'acknowledged', 'resolved', 'cancelled'] &&
+             isValidLatLng(data.lat, data.lng) &&
+             data.locationSource in ['gps', 'manual'] &&
+             isNonEmptyString(data.locationText, 1, 240) &&
+             data.note is string && data.note.size() <= 400 &&
+             isOptionalString(data, 'acknowledgedById', 128) &&
+             isOptionalString(data, 'acknowledgedByName', 80) &&
+             (!('acknowledgedAt' in data) || data.acknowledgedAt is timestamp) &&
+             (!('resolvedAt' in data) || data.resolvedAt is timestamp) &&
+             data.isDemo is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidIncidentReport(data) {
+      return data.keys().hasAll(['reporterId', 'reporterName', 'category', 'title', 'description', 'area', 'locationText', 'lat', 'lng', 'severity', 'status', 'officialNote', 'isDemoData', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['reporterId', 'reporterName', 'category', 'title', 'description', 'area', 'locationText', 'lat', 'lng', 'severity', 'status', 'officialNote', 'reviewedById', 'reviewedByName', 'isDemoData', 'createdAt', 'updatedAt']) &&
+             isValidId(data.reporterId) &&
+             isNonEmptyString(data.reporterName, 1, 80) &&
+             data.category in [
+               'Snatching / Robbery',
+               'Harassment',
+               'Road Accident',
+               'Dangerous Road',
+               'Poor Lighting',
+               'Suspicious Activity',
+               'Other'
+             ] &&
+             isNonEmptyString(data.title, 3, 120) &&
+             isNonEmptyString(data.description, 5, 1000) &&
+             isNonEmptyString(data.area, 2, 100) &&
+             isNonEmptyString(data.locationText, 2, 200) &&
+             isValidLatLng(data.lat, data.lng) &&
+             data.severity in ['low', 'medium', 'high'] &&
+             data.status in ['New', 'Under Review', 'Resolved', 'Disputed'] &&
+             data.officialNote is string && data.officialNote.size() <= 500 &&
+             isOptionalString(data, 'reviewedById', 128) &&
+             isOptionalString(data, 'reviewedByName', 80) &&
+             data.isDemoData is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientId', 'senderId', 'senderName', 'type', 'title', 'body', 'relatedId', 'read', 'createdAt']) &&
+             data.keys().hasOnly(['recipientId', 'senderId', 'senderName', 'type', 'title', 'body', 'relatedId', 'read', 'createdAt']) &&
+             isValidId(data.recipientId) &&
+             isValidId(data.senderId) &&
+             isNonEmptyString(data.senderName, 1, 80) &&
+             data.type in ['sos_alert', 'sos_acknowledged', 'guardian_request', 'guardian_accepted', 'incident_update'] &&
+             isNonEmptyString(data.title, 2, 120) &&
+             isNonEmptyString(data.body, 2, 320) &&
+             data.relatedId is string && data.relatedId.size() <= 128 &&
+             data.read is bool &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidHelpline(data) {
+      return data.keys().hasAll(['name', 'category', 'phone', 'coverage', 'hours', 'description', 'isDemoEntry', 'createdAt']) &&
+             data.keys().hasOnly(['name', 'category', 'phone', 'coverage', 'hours', 'description', 'isDemoEntry', 'createdAt']) &&
+             isNonEmptyString(data.name, 2, 100) &&
+             data.category in ['Police', 'Ambulance', 'Fire', 'Cybercrime', 'Women Protection', 'Child Protection'] &&
+             isNonEmptyString(data.phone, 3, 30) &&
+             isNonEmptyString(data.coverage, 2, 100) &&
+             isNonEmptyString(data.hours, 2, 60) &&
+             data.description is string && data.description.size() <= 280 &&
+             data.isDemoEntry is bool &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidEmergencyService(data) {
+      return data.keys().hasAll(['name', 'type', 'address', 'phone', 'lat', 'lng', 'isDemoEntry', 'createdAt']) &&
+             data.keys().hasOnly(['name', 'type', 'address', 'phone', 'lat', 'lng', 'isDemoEntry', 'createdAt']) &&
+             isNonEmptyString(data.name, 2, 100) &&
+             data.type in ['Hospital', 'Police Station', 'Fire Station', 'Safe Space'] &&
+             isNonEmptyString(data.address, 2, 200) &&
+             isNonEmptyString(data.phone, 3, 30) &&
+             isValidLatLng(data.lat, data.lng) &&
+             data.isDemoEntry is bool &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidRoleGrant(data, userId) {
+      return data.keys().hasAll(['uid', 'label', 'createdAt']) &&
+             data.keys().hasOnly(['uid', 'label', 'createdAt']) &&
+             data.uid == userId &&
+             isValidId(data.uid) &&
+             isNonEmptyString(data.label, 1, 120) &&
+             data.createdAt is timestamp;
+    }
+
+    // ---------- Connection Probe ----------
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // ---------- RBAC Grant Collections ----------
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidRoleGrant(incoming(), userId) && incoming().createdAt == request.time;
+      allow update: if isValidId(userId) && isAdmin() && isValidRoleGrant(incoming(), userId);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /officials/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidRoleGrant(incoming(), userId) && incoming().createdAt == request.time;
+      allow update: if isValidId(userId) && isAdmin() && isValidRoleGrant(incoming(), userId);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------- Private User Profiles (PII Isolated) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().inviteCode == existing().inviteCode &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'area', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------- Non-PII User Directory (Invite Code Lookup) ----------
+    match /user_directory/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.inviteCode is string;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidDirectoryEntry(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidDirectoryEntry(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().inviteCode == existing().inviteCode &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------- Guardian Links ----------
+    match /guardian_links/{linkId} {
+      allow get: if isValidId(linkId) && isSignedIn() && (
+        existing().citizenId == request.auth.uid ||
+        existing().guardianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.citizenId == request.auth.uid ||
+        resource.data.guardianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(linkId) &&
+        isSignedIn() &&
+        isValidGuardianLink(incoming()) &&
+        incoming().citizenId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/user_directory/$(incoming().guardianId));
+      allow update: if isValidId(linkId) &&
+        isSignedIn() &&
+        isValidGuardianLink(incoming()) &&
+        incoming().citizenId == existing().citizenId &&
+        incoming().guardianId == existing().guardianId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().guardianId == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status in ['active', 'revoked'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) || (
+            (existing().citizenId == request.auth.uid || existing().guardianId == request.auth.uid) &&
+            existing().status in ['pending', 'active'] &&
+            incoming().status == 'revoked' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(linkId) && isSignedIn() && (
+        existing().citizenId == request.auth.uid ||
+        existing().guardianId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    // ---------- Emergency SOS Events ----------
+    match /emergency_events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (
+        existing().citizenId == request.auth.uid ||
+        request.auth.uid in existing().guardianIds ||
+        isOfficial()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.citizenId == request.auth.uid ||
+        request.auth.uid in resource.data.guardianIds ||
+        isOfficial()
+      );
+      allow create: if isValidId(eventId) &&
+        isSignedIn() &&
+        isValidEmergencyEvent(incoming()) &&
+        incoming().citizenId == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().isDemo == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) &&
+        isSignedIn() &&
+        isValidEmergencyEvent(incoming()) &&
+        incoming().citizenId == existing().citizenId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            // Terminal State Locking: resolved or cancelled cannot be modified by non-admins
+            existing().status in ['active', 'acknowledged'] && (
+              // Linked Guardian acknowledges alert
+              (
+                request.auth.uid in existing().guardianIds &&
+                existing().status == 'active' &&
+                incoming().status == 'acknowledged' &&
+                incoming().acknowledgedById == request.auth.uid &&
+                incoming().acknowledgedAt == request.time &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'acknowledgedById', 'acknowledgedByName', 'acknowledgedAt', 'updatedAt'
+                ])
+              ) ||
+              // Citizen owner cancels or marks resolved
+              (
+                existing().citizenId == request.auth.uid &&
+                incoming().status in ['resolved', 'cancelled'] &&
+                incoming().resolvedAt == request.time &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'resolvedAt', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // ---------- Incident Reports ----------
+    match /incident_reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn();
+      allow list: if isSignedIn() && (
+        resource.data.reporterId == request.auth.uid ||
+        resource.data.status in ['New', 'Under Review', 'Resolved', 'Disputed'] ||
+        isOfficial()
+      );
+      allow create: if isValidId(reportId) &&
+        isSignedIn() &&
+        isValidIncidentReport(incoming()) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'New' &&
+        incoming().officialNote == '' &&
+        (incoming().isDemoData == false || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) &&
+        isSignedIn() &&
+        isValidIncidentReport(incoming()) &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            // Official reviews and updates status/note
+            isOfficial() &&
+            incoming().reviewedById == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'officialNote', 'reviewedById', 'reviewedByName', 'updatedAt'
+            ])
+          ) || (
+            // Citizen reporter updates own report only while New
+            existing().reporterId == request.auth.uid &&
+            existing().status == 'New' &&
+            incoming().status == 'New' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'area', 'locationText', 'lat', 'lng', 'severity', 'category', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(reportId) && (
+        isAdmin() || (isSignedIn() && existing().reporterId == request.auth.uid && existing().status == 'New')
+      );
+    }
+
+    // ---------- Realtime Notifications ----------
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        existing().recipientId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.recipientId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(notificationId) &&
+        isSignedIn() &&
+        isValidNotification(incoming()) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) &&
+        isSignedIn() &&
+        isValidNotification(incoming()) &&
+        existing().recipientId == request.auth.uid &&
+        incoming().recipientId == existing().recipientId &&
+        incoming().senderId == existing().senderId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notificationId) && (
+        isAdmin() || (isSignedIn() && existing().recipientId == request.auth.uid)
+      );
+    }
+
+    // ---------- Helplines & Emergency Services ----------
+    match /helplines/{helplineId} {
+      allow get: if isValidId(helplineId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.isDemoEntry in [true, false];
+      allow create: if isValidId(helplineId) && isAdmin() && isValidHelpline(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(helplineId) && isAdmin() && isValidHelpline(incoming());
+      allow delete: if isValidId(helplineId) && isAdmin();
+    }
+
+    match /emergency_services/{serviceId} {
+      allow get: if isValidId(serviceId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.isDemoEntry in [true, false];
+      allow create: if isValidId(serviceId) && isAdmin() && isValidEmergencyService(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(serviceId) && isAdmin() && isValidEmergencyService(incoming());
+      allow delete: if isValidId(serviceId) && isAdmin();
+    }
+  }
+}

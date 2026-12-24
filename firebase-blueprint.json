@@ -1,0 +1,204 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile containing PII restricted to the owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "area": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["citizen", "guardian"] },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 12, "pattern": "^[A-Z0-9\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "inviteCode", "createdAt", "updatedAt"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Non-PII directory entry used to link citizens and guardians by invite code.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["citizen", "guardian"] },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 12, "pattern": "^[A-Z0-9\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "inviteCode", "updatedAt"]
+    },
+    "GuardianLink": {
+      "title": "GuardianLink",
+      "description": "Connection between a Citizen and a trusted Guardian.",
+      "type": "object",
+      "properties": {
+        "citizenId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "citizenName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "guardianId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guardianName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "relationship": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending", "active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["citizenId", "citizenName", "guardianId", "guardianName", "relationship", "status", "createdAt", "updatedAt"]
+    },
+    "EmergencyEvent": {
+      "title": "EmergencyEvent",
+      "description": "In-app demonstration SOS emergency event shared with linked guardians.",
+      "type": "object",
+      "properties": {
+        "citizenId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "citizenName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "guardianIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "acknowledged", "resolved", "cancelled"] },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "locationSource": { "type": "string", "enum": ["gps", "manual"] },
+        "locationText": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "note": { "type": "string", "maxLength": 400 },
+        "acknowledgedById": { "type": "string", "maxLength": 128 },
+        "acknowledgedByName": { "type": "string", "maxLength": 80 },
+        "acknowledgedAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["citizenId", "citizenName", "guardianIds", "status", "lat", "lng", "locationSource", "locationText", "note", "isDemo", "createdAt", "updatedAt"]
+    },
+    "IncidentReport": {
+      "title": "IncidentReport",
+      "description": "Community-submitted safety incident report displayed on the map and reviewable by officials.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": {
+          "type": "string",
+          "enum": ["Snatching / Robbery", "Harassment", "Road Accident", "Dangerous Road", "Poor Lighting", "Suspicious Activity", "Other"]
+        },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "locationText": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "status": { "type": "string", "enum": ["New", "Under Review", "Resolved", "Disputed"] },
+        "officialNote": { "type": "string", "maxLength": 500 },
+        "reviewedById": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 80 },
+        "isDemoData": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reporterName", "category", "title", "description", "area", "locationText", "lat", "lng", "severity", "status", "officialNote", "isDemoData", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Realtime in-app alert targeted to a specific recipient user.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["sos_alert", "sos_acknowledged", "guardian_request", "guardian_accepted", "incident_update"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 320 },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "senderId", "senderName", "type", "title", "body", "relatedId", "read", "createdAt"]
+    },
+    "Helpline": {
+      "title": "Helpline",
+      "description": "Emergency helpline directory entry (explicitly labelled demo entries when authoritative data is unavailable).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["Police", "Ambulance", "Fire", "Cybercrime", "Women Protection", "Child Protection"] },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "coverage": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "hours": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 280 },
+        "isDemoEntry": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "phone", "coverage", "hours", "description", "isDemoEntry", "createdAt"]
+    },
+    "EmergencyService": {
+      "title": "EmergencyService",
+      "description": "Nearby emergency service point (demo entry unless verified by administrator).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "type": { "type": "string", "enum": ["Hospital", "Police Station", "Fire Station", "Safe Space"] },
+        "address": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "isDemoEntry": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "type", "address", "phone", "lat", "lng", "isDemoEntry", "createdAt"]
+    },
+    "RoleGrant": {
+      "title": "RoleGrant",
+      "description": "Admin-managed role grant marker document authorizing official or admin privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles with PII isolation."
+    },
+    "/user_directory/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Non-PII directory for invite-code guardian linking."
+    },
+    "/guardian_links/{linkId}": {
+      "schema": { "$ref": "#/entities/GuardianLink" },
+      "description": "Citizen-guardian connection records."
+    },
+    "/emergency_events/{eventId}": {
+      "schema": { "$ref": "#/entities/EmergencyEvent" },
+      "description": "Realtime SOS emergency demonstration events."
+    },
+    "/incident_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/IncidentReport" },
+      "description": "Community-submitted safety incident reports."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Realtime per-user in-app notifications."
+    },
+    "/helplines/{helplineId}": {
+      "schema": { "$ref": "#/entities/Helpline" },
+      "description": "Helpline directory entries."
+    },
+    "/emergency_services/{serviceId}": {
+      "schema": { "$ref": "#/entities/EmergencyService" },
+      "description": "Nearby emergency service locations."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/RoleGrant" },
+      "description": "Authorized admin UIDs."
+    },
+    "/officials/{userId}": {
+      "schema": { "$ref": "#/entities/RoleGrant" },
+      "description": "Admin-authorized official UIDs."
+    }
+  }
+}

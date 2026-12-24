@@ -1,0 +1,6 @@
+{
+  "name": "Mehfooz",
+  "description": "One Platform. Safer Communities. A community-driven public safety, emergency SOS demo, guardian alerting, and incident reporting platform.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
